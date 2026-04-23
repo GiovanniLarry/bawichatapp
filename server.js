@@ -6,219 +6,277 @@ const MongoStore = require('connect-mongo');
 const bcrypt = require('bcryptjs');
 const multer = require('multer');
 const path = require('path');
-const fs = require('fs');
-const http = require('http');
-const socketIO = require('socket.io');
 const CryptoJS = require('crypto-js');
 const jwt = require('jsonwebtoken');
 const cookieParser = require('cookie-parser');
-const cron = require('node-cron');
-const { Server } = require('socket.io');
 
 const app = express();
-const server = http.createServer(app);
-const io = new Server(server, {
-  cors: {
-    origin: "*",
-    methods: ["GET", "POST"]
-  }
-});
 
-// Create uploads directory if it doesn't exist
-const uploadDir = path.join(__dirname, 'uploads');
-if (!fs.existsSync(uploadDir)) {
-  fs.mkdirSync(uploadDir, { recursive: true });
+// Check if running in serverless environment
+const isServerless = process.env.NODE_ENV === 'production' || process.env.VERCEL;
+
+// Only create HTTP server and Socket.io for non-serverless environments
+let server, io;
+if (!isServerless) {
+  const http = require('http');
+  const socketIO = require('socket.io');
+  const { Server } = require('socket.io');
+  
+  server = http.createServer(app);
+  io = new Server(server, {
+    cors: {
+      origin: "*",
+      methods: ["GET", "POST"]
+    }
+  });
 }
 
-// Configure multer for file uploads
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, 'uploads/');
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const ext = path.extname(file.originalname);
-    cb(null, 'profile-' + uniqueSuffix + ext);
+// Only create uploads directory for non-serverless environments
+if (!isServerless) {
+  const fs = require('fs');
+  const uploadDir = path.join(__dirname, 'uploads');
+  if (!fs.existsSync(uploadDir)) {
+    fs.mkdirSync(uploadDir, { recursive: true });
   }
-});
+}
 
-const upload = multer({ 
-  storage: storage,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
-  fileFilter: function (req, file, cb) {
-    const filetypes = /jpeg|jpg|png|gif/;
-    const mimetype = filetypes.test(file.mimetype);
-    const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
-    
-    if (mimetype && extname) {
-      return cb(null, true);
+// Configure multer for file uploads (only for non-serverless)
+let upload;
+if (!isServerless) {
+  const storage = multer.diskStorage({
+    destination: function (req, file, cb) {
+      cb(null, 'uploads/');
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      const ext = path.extname(file.originalname);
+      cb(null, 'profile-' + uniqueSuffix + ext);
     }
-    cb(new Error("Only image files are allowed!"));
+  });
+
+  upload = multer({ 
+    storage: storage,
+    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+    fileFilter: function (req, file, cb) {
+      const filetypes = /jpeg|jpg|png|gif/;
+      const mimetype = filetypes.test(file.mimetype);
+      const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only image files are allowed!"));
+    }
+  });
+} else {
+  // For serverless, use memory storage
+  upload = multer({ 
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+    fileFilter: function (req, file, cb) {
+      const filetypes = /jpeg|jpg|png|gif/;
+      const mimetype = filetypes.test(file.mimetype);
+      const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only image files are allowed!"));
+    }
+  });
+}
+
+// Configure multer for audio uploads (only for non-serverless)
+let audioUpload;
+if (!isServerless) {
+  const audioStorage = multer.diskStorage({
+    destination: function (req, file, cb) {
+      cb(null, 'uploads/audio/');
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      const ext = path.extname(file.originalname);
+      cb(null, 'audio-' + uniqueSuffix + ext);
+    }
+  });
+
+  audioUpload = multer({ 
+    storage: audioStorage,
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit for audio
+    fileFilter: function (req, file, cb) {
+      const audioTypes = /mp3|wav|ogg|m4a|webm/;
+      const mimetype = audioTypes.test(file.mimetype);
+      const extname = audioTypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only audio files are allowed!"));
+    }
+  });
+} else {
+  // For serverless, use memory storage
+  audioUpload = multer({ 
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit for audio
+    fileFilter: function (req, file, cb) {
+      const audioTypes = /mp3|wav|ogg|m4a|webm/;
+      const mimetype = audioTypes.test(file.mimetype);
+      const extname = audioTypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only audio files are allowed!"));
+    }
+  });
+}
+
+// Photo upload configuration (only for non-serverless)
+let photoUpload;
+if (!isServerless) {
+  const photoStorage = multer.diskStorage({
+    destination: function (req, file, cb) {
+      const photoDir = path.join(__dirname, 'uploads', 'photos');
+      if (!fs.existsSync(photoDir)) {
+        fs.mkdirSync(photoDir, { recursive: true });
+      }
+      cb(null, photoDir);
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      cb(null, 'photo-' + uniqueSuffix + path.extname(file.originalname));
+    }
+  });
+
+  photoUpload = multer({ 
+    storage: photoStorage,
+    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+    fileFilter: function (req, file, cb) {
+      const filetypes = /jpeg|jpg|png|gif/;
+      const mimetype = filetypes.test(file.mimetype);
+      const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only image files are allowed!"));
+    }
+  });
+} else {
+  // For serverless, use memory storage
+  photoUpload = multer({ 
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit
+    fileFilter: function (req, file, cb) {
+      const filetypes = /jpeg|jpg|png|gif/;
+      const mimetype = filetypes.test(file.mimetype);
+      const extname = filetypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only image files are allowed!"));
+    }
+  });
+}
+
+
+// Video upload configuration (only for non-serverless)
+let videoUpload;
+if (!isServerless) {
+  const videoStorage = multer.diskStorage({
+    destination: function (req, file, cb) {
+      const videoDir = path.join(__dirname, 'uploads', 'videos');
+      if (!fs.existsSync(videoDir)) {
+        fs.mkdirSync(videoDir, { recursive: true });
+      }
+      cb(null, videoDir);
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      cb(null, 'video-' + uniqueSuffix + path.extname(file.originalname));
+    }
+  });
+
+  videoUpload = multer({ 
+    storage: videoStorage,
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit for videos
+    fileFilter: function (req, file, cb) {
+      const videoTypes = /mp4|webm|avi|mov|mkv/;
+      const mimetype = videoTypes.test(file.mimetype);
+      const extname = videoTypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only video files are allowed!"));
+    }
+  });
+} else {
+  // For serverless, use memory storage
+  videoUpload = multer({ 
+    storage: multer.memoryStorage(),
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit for videos
+    fileFilter: function (req, file, cb) {
+      const videoTypes = /mp4|webm|avi|mov|mkv/;
+      const mimetype = videoTypes.test(file.mimetype);
+      const extname = videoTypes.test(path.extname(file.originalname).toLowerCase());
+      
+      if (mimetype && extname) {
+        return cb(null, true);
+      }
+      cb(new Error("Only video files are allowed!"));
+    }
+  });
+}
+
+// General file upload configuration (only for non-serverless)
+let fileUpload;
+if (!isServerless) {
+  const fileStorage = multer.diskStorage({
+    destination: function (req, file, cb) {
+      let uploadDir;
+      const fileType = file.mimetype;
+      
+      if (fileType.startsWith('image/')) {
+        uploadDir = path.join(__dirname, 'uploads', 'images');
+      } else if (fileType.startsWith('video/')) {
+        uploadDir = path.join(__dirname, 'uploads', 'videos');
+      } else if (fileType.startsWith('audio/')) {
+        uploadDir = path.join(__dirname, 'uploads', 'audio');
+      } else {
+        uploadDir = path.join(__dirname, 'uploads', 'documents');
+      }
+      
+      if (!fs.existsSync(uploadDir)) {
+        fs.mkdirSync(uploadDir, { recursive: true });
+      }
+      
+      cb(null, uploadDir);
+    },
+    filename: function (req, file, cb) {
+      const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
+      const ext = path.extname(file.originalname);
+      cb(null, 'file-' + uniqueSuffix + ext);
+    }
+  });
+
+  fileUpload = multer({ 
+    storage: fileStorage,
+    limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit
+    fileFilter: function (req, file, cb) {
+      cb(null, true); // Accept all file types
+    }
+  });
+}
+
+// Create audio uploads directory if it doesn't exist (only for non-serverless)
+if (!isServerless) {
+  const audioUploadDir = path.join(__dirname, 'uploads', 'audio');
+  if (!fs.existsSync(audioUploadDir)) {
+    fs.mkdirSync(audioUploadDir, { recursive: true });
   }
-});
-
-// Configure multer for audio uploads
-const audioStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, 'uploads/audio/');
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    const ext = path.extname(file.originalname);
-    cb(null, 'audio-' + uniqueSuffix + ext);
-  }
-});
-
-const audioUpload = multer({ 
-  storage: audioStorage,
-  limits: { fileSize: 10 * 1024 * 1024 }, // 10MB limit for audio
-  fileFilter: function (req, file, cb) {
-    const audioTypes = /mp3|wav|ogg|m4a|webm/;
-    const mimetype = audioTypes.test(file.mimetype);
-    const extname = audioTypes.test(path.extname(file.originalname).toLowerCase());
-    
-    if (mimetype && extname) {
-      return cb(null, true);
-    }
-    cb(new Error("Only audio files are allowed!"));
-  }
-});
-
-// Photo upload configuration
-const photoStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    const photoDir = path.join(__dirname, 'uploads', 'photos');
-    if (!fs.existsSync(photoDir)) {
-      fs.mkdirSync(photoDir, { recursive: true });
-    }
-    cb(null, photoDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'photo-' + uniqueSuffix + path.extname(file.originalname));
-  }
-});
-
-const photoUpload = multer({ 
-  storage: photoStorage,
-  limits: { fileSize: 5 * 1024 * 1024 }, // 5MB limit for photos
-  fileFilter: function (req, file, cb) {
-    const imageTypes = /jpeg|jpg|png|gif|webp/;
-    const mimetype = imageTypes.test(file.mimetype);
-    const extname = imageTypes.test(path.extname(file.originalname).toLowerCase());
-    
-    if (mimetype && extname) {
-      return cb(null, true);
-    }
-    cb(new Error("Only image files are allowed!"));
-  }
-});
-
-// Video upload configuration
-const videoStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    const videoDir = path.join(__dirname, 'uploads', 'videos');
-    if (!fs.existsSync(videoDir)) {
-      fs.mkdirSync(videoDir, { recursive: true });
-    }
-    cb(null, videoDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'video-' + uniqueSuffix + path.extname(file.originalname));
-  }
-});
-
-const videoUpload = multer({ 
-  storage: videoStorage,
-  limits: { fileSize: 50 * 1024 * 1024 }, // 50MB limit for videos
-  fileFilter: function (req, file, cb) {
-    const videoTypes = /mp4|webm|avi|mov|mkv/;
-    const mimetype = videoTypes.test(file.mimetype);
-    const extname = videoTypes.test(path.extname(file.originalname).toLowerCase());
-    
-    if (mimetype && extname) {
-      return cb(null, true);
-    }
-    cb(new Error("Only video files are allowed!"));
-  }
-});
-
-// General file upload configuration
-const fileStorage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    let uploadDir;
-    const fileType = file.mimetype;
-    
-    if (fileType.startsWith('image/')) {
-      uploadDir = path.join(__dirname, 'uploads', 'images');
-    } else if (fileType.startsWith('video/')) {
-      uploadDir = path.join(__dirname, 'uploads', 'videos');
-    } else {
-      uploadDir = path.join(__dirname, 'uploads', 'documents');
-    }
-    
-    if (!fs.existsSync(uploadDir)) {
-      fs.mkdirSync(uploadDir, { recursive: true });
-    }
-    cb(null, uploadDir);
-  },
-  filename: function (req, file, cb) {
-    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1E9);
-    cb(null, 'file-' + uniqueSuffix + path.extname(file.originalname));
-  }
-});
-
-const fileUpload = multer({ 
-  storage: fileStorage,
-  limits: { fileSize: 100 * 1024 * 1024 }, // 100MB limit for files
-  fileFilter: function (req, file, cb) {
-    // More permissive file type checking
-    const fileType = file.mimetype;
-    const fileName = file.originalname.toLowerCase();
-    
-    // Allow images
-    if (fileType.startsWith('image/')) {
-      return cb(null, true);
-    }
-    
-    // Allow videos
-    if (fileType.startsWith('video/')) {
-      return cb(null, true);
-    }
-    
-    // Allow common document types
-    const allowedExtensions = ['.pdf', '.doc', '.docx', '.txt', '.xls', '.xlsx', '.ppt', '.pptx'];
-    const hasAllowedExtension = allowedExtensions.some(ext => fileName.endsWith(ext));
-    
-    if (hasAllowedExtension) {
-      return cb(null, true);
-    }
-    
-    // Allow files with common MIME types
-    const allowedMimeTypes = [
-      'application/pdf',
-      'application/msword',
-      'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      'text/plain',
-      'application/vnd.ms-excel',
-      'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
-      'application/vnd.ms-powerpoint',
-      'application/vnd.openxmlformats-officedocument.presentationml.presentation'
-    ];
-    
-    if (allowedMimeTypes.includes(fileType)) {
-      return cb(null, true);
-    }
-    
-    cb(new Error("File type not allowed!"));
-  }
-});
-
-// Create audio uploads directory if it doesn't exist
-const audioUploadDir = path.join(__dirname, 'uploads', 'audio');
-if (!fs.existsSync(audioUploadDir)) {
-  fs.mkdirSync(audioUploadDir, { recursive: true });
 }
 
 // Connect to MongoDB
@@ -1821,11 +1879,12 @@ const reportSchema = new mongoose.Schema({
 
 const Report = mongoose.model('Report', reportSchema);
 
-// Socket.IO connection handling
-io.on('connection', (socket) => {
-  console.log('A user connected:', socket.id);
-  
-  // Store user data in socket
+// Socket.IO connection handling (only for non-serverless)
+if (!isServerless && io) {
+  io.on('connection', (socket) => {
+    console.log('A user connected:', socket.id);
+    
+    // Store user data in socket
   let currentUser = null;
   let currentRoom = null;
   
@@ -2794,7 +2853,8 @@ io.on('connection', (socket) => {
       username: currentUser.username || 'User'
     });
   });
-});
+  });
+}
 
 // Admin Authentication Middleware
 const authenticateAdmin = async (req, res, next) => {
